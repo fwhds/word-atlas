@@ -10,35 +10,43 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { openR2Store, packMedia, preparePages } from "./pages-r2.mjs";
+import { packMedia, preparePages } from "./pages-r2.mjs";
 import { serveMedia } from "./pages-media-response.mjs";
 
-test("packing preserves every byte, reuses unchanged packs and serves media ranges", async () => {
+const fixtures = {
+  "img/word.webp": "image bytes",
+  "thumb/word.webp": "thumbnail bytes",
+  "audio/uk/word.mp3": "audio example bytes",
+};
+
+async function writeFixtures(root, files) {
+  for (const [key, content] of Object.entries(files)) {
+    const path = join(root, key);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, content);
+  }
+}
+
+test("content-addressed Pages packs hydrate R2 and serve full and ranged media", async () => {
   const root = await mkdtemp(join(tmpdir(), "atlas-media-test-"));
   try {
-    const fixtures = {
-      "img/word.webp": "image bytes",
-      "thumb/word.webp": "thumbnail bytes",
-      "audio/uk/word.mp3": "audio example bytes",
-    };
-    for (const [key, content] of Object.entries(fixtures)) {
-      await mkdir(dirname(join(root, key)), { recursive: true });
-      await writeFile(join(root, key), content);
-    }
-    const objects = new Map();
-    const store = {
-      async putIfMissing(key, buffer) {
-        if (objects.has(key)) return false;
-        objects.set(key, buffer);
-        return true;
-      },
-    };
-    const first = await packMedia(root, store);
-    const second = await packMedia(root, store);
-    assert.equal(second.uploaded, 0);
-    assert.deepEqual(first.entries, second.entries);
-    assert.ok(first.uploaded > 0);
+    const source = join(root, "atlas");
+    const output = join(root, "dist");
+    await writeFixtures(source, fixtures);
+    const first = await packMedia(source, output);
+    const second = await packMedia(source, output);
+    assert.deepEqual(first, second);
 
+    for (const [key, content] of Object.entries(fixtures)) {
+      const [packIndex, offset, size] = first.entries[key];
+      const pack = await readFile(join(output, first.packs[packIndex]));
+      assert.equal(pack.length, first.packSizes[packIndex]);
+      assert.equal(pack.subarray(offset, offset + size).toString(), content);
+    }
+
+    const objects = new Map();
+    const tasks = [];
+    let assetReads = 0;
     const bucket = {
       async get(key, { range }) {
         const data = objects.get(key);
@@ -48,11 +56,31 @@ test("packing preserves every byte, reuses unchanged packs and serves media rang
           }
         );
       },
+      async put(key, data, options) {
+        assert.equal(options.onlyIf.get("If-None-Match"), "*");
+        if (!objects.has(key)) objects.set(key, Buffer.from(data));
+      },
     };
-    const request = (key, init) =>
-      new Request(`https://example.test/atlas/${key}`, init);
-    const serve = (key, init) =>
-      serveMedia(request(key, init), bucket, first.packs, first.entries);
+    const assets = {
+      async fetch(url) {
+        assetReads++;
+        return new Response(
+          await readFile(join(output, url.pathname.slice(1))),
+        );
+      },
+    };
+    const serve = (key, init, media = first, storage = bucket) =>
+      serveMedia(
+        new Request(`https://example.test/atlas/${key}`, init),
+        {
+          bucket: storage,
+          assets,
+          waitUntil: (promise) => tasks.push(promise),
+        },
+        media,
+      );
+
+    // The first read succeeds with an empty R2. Subsequent reads use R2.
     for (const [key, content] of Object.entries(fixtures)) {
       const response = await serve(key);
       assert.equal(response.status, 200);
@@ -61,7 +89,10 @@ test("packing preserves every byte, reuses unchanged packs and serves media rang
         response.headers.get("Content-Length"),
         String(content.length),
       );
+      await Promise.all(tasks.splice(0));
     }
+    assert.equal(objects.size, new Set(first.packs).size);
+    const coldReads = assetReads;
     const partial = await serve("audio/uk/word.mp3", {
       headers: { Range: "bytes=6-12" },
     });
@@ -72,6 +103,7 @@ test("packing preserves every byte, reuses unchanged packs and serves media rang
       headers: { Range: "bytes=-5" },
     });
     assert.equal(await suffix.text(), "bytes");
+    assert.equal(assetReads, coldReads);
     assert.equal(
       (await serve("audio/uk/word.mp3", { headers: { Range: "bytes=99-" } }))
         .status,
@@ -98,9 +130,39 @@ test("packing preserves every byte, reuses unchanged packs and serves media rang
       304,
     );
 
-    await writeFile(join(root, "img/word.webp"), "updated image bytes");
-    const changed = await packMedia(root, store);
-    assert.equal(changed.uploaded, 1);
+    // A missing binding or unavailable R2 does not break static media access.
+    const cold = await serve(
+      "audio/uk/word.mp3",
+      { headers: { Range: "bytes=0-4" } },
+      first,
+      null,
+    );
+    assert.equal(cold.status, 206);
+    assert.equal(await cold.text(), "audio");
+    const unavailable = {
+      get: async () => {
+        throw new Error("R2 down");
+      },
+      put: async () => {
+        throw new Error("R2 down");
+      },
+    };
+    const fallback = await serve("img/word.webp", {}, first, unavailable);
+    assert.equal(await fallback.text(), fixtures["img/word.webp"]);
+    await Promise.all(tasks.splice(0));
+
+    // A changed file produces a new pack without invalidating an older deployment.
+    await writeFile(join(source, "img/word.webp"), "updated image bytes");
+    const changed = await packMedia(source, output);
+    assert.equal(
+      changed.packs.filter((key) => !first.packs.includes(key)).length,
+      1,
+    );
+    assert.equal(
+      await (await serve("img/word.webp", {}, changed)).text(),
+      "updated image bytes",
+    );
+    await Promise.all(tasks.splice(0));
     assert.equal(
       await (await serve("img/word.webp")).text(),
       fixtures["img/word.webp"],
@@ -110,93 +172,36 @@ test("packing preserves every byte, reuses unchanged packs and serves media rang
   }
 });
 
-test("R2 auto-creates a missing bucket and skips previously verified packs", async () => {
-  let created = false;
-  const calls = [];
-  const stored = new Map();
-  const mock = async (url, options) => {
-    const path = new URL(url).pathname;
-    const method = options.method ?? "GET";
-    calls.push([method, path]);
-    const success = (result, extra = {}) =>
-      Response.json({ success: true, result, ...extra });
-    if (path.endsWith("/buckets") && method === "POST") {
-      created = true;
-      return success({ name: "word-atlas-media", storage_class: "Standard" });
-    }
-    if (path.endsWith("/word-atlas-media")) {
-      return created
-        ? success({ storage_class: "Standard" })
-        : Response.json(
-            { success: false, errors: [{ code: 10006 }] },
-            { status: 404 },
-          );
-    }
-    if (path.endsWith("/objects"))
-      return success([...stored].map(([key, size]) => ({ key, size })));
-    if (method === "PUT") {
-      stored.set(path.split("/objects/")[1], options.body.length);
-      return success({ size: String(options.body.length) });
-    }
-    assert.fail(`unexpected request ${method} ${path}`);
-  };
-  const store = await openR2Store(
-    "0".repeat(32),
-    "test-token",
-    "word-atlas-media",
-    mock,
-  );
-  assert.ok(created);
-  const key = "word-atlas-packs/v1/demo.bin";
-  assert.equal(await store.putIfMissing(key, Buffer.from("abc")), true);
-  assert.equal(await store.putIfMissing(key, Buffer.from("abc")), false);
-  const next = await openR2Store(
-    "0".repeat(32),
-    "test-token",
-    "word-atlas-media",
-    mock,
-  );
-  assert.equal(await next.putIfMissing(key, Buffer.from("abc")), false);
-  assert.equal(calls.filter(([method]) => method === "PUT").length, 1);
-});
-
-test("Pages output retains the dataset and strips media only after upload succeeds", async () => {
+test("Pages output retains the dataset and removes original media after packing", async () => {
   const root = await mkdtemp(join(tmpdir(), "atlas-pages-test-"));
   try {
     const dist = join(root, "dist");
+    const atlas = join(dist, "atlas");
     const generated = join(root, "generated");
-    for (const key of [
-      "img/word.webp",
-      "thumb/word.webp",
-      "audio/uk/word.mp3",
-      "entries/0.json",
-      "index.json",
-    ]) {
-      const file = join(dist, "atlas", key);
-      await mkdir(dirname(file), { recursive: true });
-      await writeFile(file, key);
-    }
+    await writeFixtures(atlas, {
+      ...fixtures,
+      "entries/0.json": "{}",
+      "index.json": "{}",
+    });
     await writeFile(join(dist, "sw.js"), 'const VERSION = "atlas-v2";');
-    const failedStore = {
-      putIfMissing: async () => {
-        throw new Error("upload failed");
-      },
-    };
+    // An unsuccessful pack build leaves all original media intact.
+    await writeFile(
+      join(atlas, "img/word.webp"),
+      Buffer.alloc(16 * 1024 * 1024 + 1),
+    );
     await assert.rejects(
-      preparePages(dist, failedStore, generated),
-      /upload failed/,
+      preparePages(dist, generated),
+      /Unexpected media file size/,
     );
-    await access(join(dist, "atlas/img/word.webp"));
+    await access(join(atlas, "img/word.webp"));
+    await writeFile(join(atlas, "img/word.webp"), fixtures["img/word.webp"]);
 
-    const result = await preparePages(
-      dist,
-      { putIfMissing: async () => true },
-      generated,
-    );
+    const result = await preparePages(dist, generated);
     assert.equal(Object.keys(result.entries).length, 3);
-    await assert.rejects(access(join(dist, "atlas/img")), { code: "ENOENT" });
-    await access(join(dist, "atlas/index.json"));
-    await access(join(dist, "atlas/entries/0.json"));
+    await assert.rejects(access(join(atlas, "img")), { code: "ENOENT" });
+    await access(join(atlas, "index.json"));
+    await access(join(atlas, "entries/0.json"));
+    for (const key of result.packs) await access(join(dist, key));
     const routes = JSON.parse(
       await readFile(join(dist, "_routes.json"), "utf8"),
     );
@@ -209,10 +214,9 @@ test("Pages output retains the dataset and strips media only after upload succee
       await readFile(join(dist, "sw.js"), "utf8"),
       /atlas-pages-[a-f0-9]{16}/,
     );
-    assert.match(
-      await readFile(join(generated, "media-index.mjs"), "utf8"),
-      /audio\/uk\/word.mp3/,
-    );
+    const index = await readFile(join(generated, "media-index.mjs"), "utf8");
+    assert.match(index, /audio\/uk\/word.mp3/);
+    assert.match(index, /export const packSizes/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

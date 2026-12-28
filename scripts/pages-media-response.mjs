@@ -24,7 +24,11 @@ function contentType(key) {
   return "application/octet-stream";
 }
 
-export async function serveMedia(request, bucket, packs, entries) {
+export async function serveMedia(
+  request,
+  { bucket, assets, waitUntil },
+  { packs, packSizes, entries },
+) {
   const method = request.method;
   if (method !== "GET" && method !== "HEAD") {
     return new Response(null, { status: 405, headers: { Allow: "GET, HEAD" } });
@@ -73,10 +77,54 @@ export async function serveMedia(request, bucket, packs, entries) {
   if (range) headers.set("Content-Range", `bytes ${start}-${end}/${size}`);
   if (method === "HEAD") return new Response(null, { headers });
 
-  if (!bucket) return new Response("R2 binding unavailable", { status: 503 });
-  const object = await bucket.get(pack, {
-    range: { offset: offset + start, length },
-  });
-  if (!object) return new Response("Media unavailable", { status: 503 });
-  return new Response(object.body, { headers, status: range ? 206 : 200 });
+  const packOffset = offset + start;
+  let body;
+  if (bucket) {
+    try {
+      const object = await bucket.get(pack, {
+        range: { offset: packOffset, length },
+      });
+      body = object?.body;
+    } catch {
+      console.warn("R2 media read failed; using the Pages pack.");
+    }
+  }
+
+  if (!body) {
+    // The initial deployment includes all immutable packs as Pages assets.
+    // On an R2 cache miss, hydrate the private bucket through its binding;
+    // the requested media remains available even if that write fails.
+    const url = new URL(request.url);
+    url.pathname = `/${pack}`;
+    url.search = "";
+    let data;
+    try {
+      const asset = await assets.fetch(url);
+      if (asset.status !== 200)
+        return new Response("Media unavailable", { status: 503 });
+      data = await asset.arrayBuffer();
+    } catch {
+      return new Response("Media unavailable", { status: 503 });
+    }
+    if (data.byteLength !== packSizes[packIndex]) {
+      return new Response("Media pack size mismatch", { status: 503 });
+    }
+    body = data.slice(packOffset, packOffset + length);
+
+    if (bucket) {
+      waitUntil(
+        bucket
+          .put(pack, data, {
+            onlyIf: new Headers({ "If-None-Match": "*" }),
+            httpMetadata: { contentType: "application/octet-stream" },
+          })
+          .catch(() => {
+            console.warn(
+              "R2 media write failed; the Pages pack remains available.",
+            );
+          }),
+      );
+    }
+  }
+  return new Response(body, { headers, status: range ? 206 : 200 });
 }

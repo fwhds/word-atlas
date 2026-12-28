@@ -38,14 +38,13 @@
 
 ## Cloudflare Pages 一键部署
 
-本 fork（[fwhds/word-atlas](https://github.com/fwhds/word-atlas)）支持 Cloudflare Pages 的 GitHub 原生集成与私有 R2。首次设置完成后，每次推送或合并到 `main` 都会自动构建和部署。词库 JSON、网页和 Service Worker 由 Pages 提供，单词图片和音频由 R2 存储，仍使用网站同源的 `/atlas/` 地址。无需购买域名、手动上传媒体文件或开放 R2 公共访问。
+本 fork（[fwhds/word-atlas](https://github.com/fwhds/word-atlas)）支持 Cloudflare Pages 的 GitHub 原生集成与私有 R2。首次设置完成后，每次推送或合并到 `main` 都会自动构建和部署。词库 JSON、网页、Service Worker 和打包媒体由 Pages 提供，首次访问媒体时 Pages Functions 通过 R2 绑定按需填充存储桶。无需购买域名、配置 API Token、手动上传媒体文件或开放 R2 公共访问。
 
-### 1. 开通 R2 并授权部署
+### 1. 创建 R2 存储桶
 
 1. 登录 [Cloudflare Dashboard](https://dash.cloudflare.com/)，打开 **R2 Object Storage** 并开通服务。使用标准存储免费额度，超额用量可能产生费用。
-2. 在 R2 概览或账户页面记下 **Account ID**。
-3. 在 Cloudflare 的 **My Profile → API Tokens → Create Token → Create Custom Token** 中创建令牌。账号权限选择 **Workers R2 Storage → Edit**（API 权限名称为 Workers R2 Storage Write），资源范围仅选本次部署使用的 Cloudflare 账户。
-4. 保存令牌值供下一步设置。它允许自动创建/读取/上传 R2 资源，请仅存入 Cloudflare 的构建 Secret。
+2. 点击 **Create bucket**，存储桶名称填写 `word-atlas-media`，存储类型选择 **Standard**。保持存储桶私有即可。
+3. 仓库的 `wrangler.json` 已声明 `ATLAS_MEDIA` 绑定，部署时会连接同一 Cloudflare 账户下的这个存储桶。若使用已有的其他桶，请在 `wrangler.json` 中将 `bucket_name` 改为真实名称。
 
 ### 2. 连接 GitHub 仓库
 
@@ -62,25 +61,26 @@
 | Build output directory | `dist` |
 | Root directory | 留空 |
 
-4. 在生产环境的 **Environment variables / Variables and Secrets** 添加 `CF_ACCOUNT_ID`（账户 ID，Text）、`CF_R2_API_TOKEN`（上一步令牌，Secret）、`PAGES_WRANGLER_MAJOR_VERSION`（Text，`4`）。Node.js 版本由 `.node-version` 指定为 22。
-5. 点击 **Save and Deploy**。若首次创建页面无法添加 Secret，可先创建项目，再到 **Settings → Variables and Secrets** 添加并重试部署。
-6. 在 **Settings → Build → Branch control** 确认已启用 `main` 自动生产部署。建议关闭预览分支的构建，避免公开仓库的未审查变更接触上传令牌。
+4. 点击 **Save and Deploy**。无需添加账户 ID、API Token 或其他必须的环境变量。Node.js 版本由 `.node-version` 指定为 22。
+5. 在 **Settings → Build → Branch control** 确认已启用 `main` 自动生产部署。若之前已创建 Pages 项目，只需保留上述构建命令并重新部署。
+6. 部署后到 **Settings → Bindings** 核对 R2 绑定名 `ATLAS_MEDIA` 和存储桶 `word-atlas-media`。仓库配置管理绑定时，Dashboard 可能显示不可直接编辑，此时无需再增加重复绑定。
 
-构建脚本会校验完整词库，自动创建或复用 `word-atlas-media` 标准存储桶，将图片和音频按内容哈希打包、上传到 R2，仅上传尚未存在的包。`wrangler.json` 声明 `ATLAS_MEDIA` R2 绑定，Pages Functions 提供原路径和音频 Range 请求。版本化媒体包让网站回滚仍可引用旧资源。首次授权后，后续只需更新仓库代码。
+构建脚本会校验完整词库，将数万个图片和音频文件打包为不超过 16 MiB 的内容寻址静态资源，从而满足 Pages 免费版的文件数量及单文件大小限制。第一次访问某个媒体包时，Pages Functions 从本次部署的静态资源读取并通过 R2 绑定按需写入；已存在的包直接从 R2 读取。写入暂时失败时仍可以使用 Pages 中的资源，后续访问可以重试。无需在构建环境保存任何上传凭据。后续只需更新仓库代码。
 
 ### 3. 验证和排错
 
 - 部署成功后使用 Dashboard 显示的 `*.pages.dev` 地址访问网站。在词汇图鉴中打开 `abandon`，检查图片、英音、美音和复习功能。
 - 用浏览器打开 `/atlas/index.json`、`/atlas/img/abandon.webp`、`/atlas/audio/uk/abandon.mp3`，确认返回词库数据、图片和音频。
-- 如果报告 R2 API 403 或 404，检查 R2 已开通、Account ID 和 Token 权限；如果首次部署在创建存储桶前验证绑定失败，在 Dashboard 手动创建名称为 `word-atlas-media` 的标准存储桶后重试一次。
+- 如果部署报告 R2 绑定错误，确认和 Pages 同属一个 Cloudflare 账户的 `word-atlas-media` 标准存储桶已创建，且 `wrangler.json` 中的名称一致，再重试部署。
+- 刚部署成功时 R2 存储桶为空是正常现象。浏览词卡和播放音频会逐步初始化所需的媒体包。
 - 如果项目名称已被使用，在 `wrangler.json` 中调整 `name` 并重新选择相同的 Pages 项目名称。存储桶名称也可通过该文件的 `bucket_name` 修改。
-- 保留 R2 中旧的媒体包以支持历史部署回滚。资源更新会新增不同哈希的包，按需查看 R2 用量及账单。学习记录保存在浏览器本地，迁移域名前请导出备份。
+- 资源更新会新增不同哈希的包，按需查看 R2 用量及账单。旧版本静态资源仍随该 Pages 部署保留。学习记录保存在浏览器本地，迁移域名前请导出备份。
 
-参考：[Pages Git 集成](https://developers.cloudflare.com/pages/get-started/git-integration/) · [R2 计费](https://developers.cloudflare.com/r2/pricing/) · [Cloudflare API 令牌](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/)
+参考：[Pages Git 集成](https://developers.cloudflare.com/pages/get-started/git-integration/) · [R2 计费](https://developers.cloudflare.com/r2/pricing/) · [Pages R2 绑定](https://developers.cloudflare.com/pages/functions/bindings/#r2-buckets)
 
 ### English — Cloudflare Pages deployment
 
-Enable R2 on your Cloudflare account and create an account-scoped API token with **Workers R2 Storage: Edit**. In the Dashboard, create a **Pages** project from this GitHub repository, set the project name to `word-atlas`, production branch to `main`, preset to Vite, build command to `npm run build:pages`, and output directory to `dist`. Set `CF_ACCOUNT_ID` as a production build variable, `CF_R2_API_TOKEN` as a private production Secret, and `PAGES_WRANGLER_MAJOR_VERSION` to `4`. Save and deploy. The build provisions or reuses the private R2 bucket, uploads content-addressed media packs, and configures the Pages Function binding from `wrangler.json`. Enable automatic production deployments and disable builds from untrusted preview branches. If the first deployment validates the binding before R2 creation, create the named Standard bucket once and retry. See [the full English instructions](README.en.md#cloudflare-pages-deployment).
+Create a private Standard R2 bucket named `word-atlas-media` in your Cloudflare account. In the Dashboard, create a Pages project from this GitHub repository, set the project name to `word-atlas`, production branch to `main`, preset to Vite, build command to `npm run build:pages`, and output directory to `dist`. No API token or account ID environment variables are required. Save and deploy. The build bundles media into static packs, and Pages Functions populate the private bucket on demand through the `ATLAS_MEDIA` binding declared in `wrangler.json`. Enable automatic production deployments for `main`. See [the full English instructions](README.en.md#cloudflare-pages-deployment).
 
 ## 产品预览
 
