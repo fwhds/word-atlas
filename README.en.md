@@ -10,7 +10,7 @@
 
 7,298 IELTS words · Original illustrations · UK & US audio · Spaced repetition
 
-[**Try Word Atlas ↗**](https://0xlei.tech/words/)　 /　 [48-second film](docs/assets/launch.mp4)　 /　 [Get the dataset](data/)　 /　 [简体中文](README.md)　 /　 [繁體中文](README.zh-TW.md)　 /　 [日本語](README.ja.md)　 /　 [한국어](README.ko.md)
+[**Cloudflare Pages deployment**](#cloudflare-pages-deployment)　 /　 [Try the original Word Atlas ↗](https://0xlei.tech/words/)　 /　 [48-second film](docs/assets/launch.mp4)　 /　 [Get the dataset](data/)　 /　 [简体中文](README.md)　 /　 [繁體中文](README.zh-TW.md)　 /　 [日本語](README.ja.md)　 /　 [한국어](README.ko.md)
 
 [![CI](https://img.shields.io/github/actions/workflow/status/designfuchen/word-atlas/check.yml?branch=main&label=CI&style=flat-square)](https://github.com/designfuchen/word-atlas/actions/workflows/check.yml)
 [![Code: MIT](https://img.shields.io/badge/Code-MIT-17283B?style=flat-square)](LICENSE)
@@ -43,7 +43,39 @@ Word Atlas is an illustrated IELTS vocabulary app for Chinese-speaking learners.
 
 > **Version scope:** This repository contains the open-source foundation of Word Atlas and its dataset. The hosted website evolves separately and may have different features. The code and dataset here remain available under their respective MIT and CC BY 4.0 licenses.
 
-[Preview](#preview) · [Learning loop](#learning-loop) · [Quick start](#quick-start) · [Open dataset](#open-dataset) · [Community showcase](#community-showcase) · [Contributing](#contributing)
+[Cloudflare Pages deployment](#cloudflare-pages-deployment) · [Preview](#preview) · [Learning loop](#learning-loop) · [Quick start](#quick-start) · [Open dataset](#open-dataset) · [Community showcase](#community-showcase) · [Contributing](#contributing)
+
+## Cloudflare Pages deployment
+
+This fork ([fwhds/word-atlas](https://github.com/fwhds/word-atlas)) supports Cloudflare Pages GitHub integration with private R2 storage. The site, dataset JSON and service worker are served by Pages. Illustrations and audio are stored in R2 and served via the site's `/atlas/` paths. No domain purchase or manual media uploads are necessary.
+
+1. Open the [Cloudflare Dashboard](https://dash.cloudflare.com/), enable R2, and note your Account ID. Standard storage has a free allowance; usage beyond it may be billable.
+2. In **My Profile → API Tokens → Create Token → Create Custom Token**, create an account-scoped token with **Workers R2 Storage: Edit**. Keep the token private.
+3. Open **Workers & Pages → Create application → Pages → Import an existing Git repository**. Connect this fork and configure the build.
+
+| Setting | Value |
+| --- | --- |
+| Project name | `word-atlas` (match `name` in `wrangler.json`) |
+| Production branch | `main` |
+| Framework preset | Vite |
+| Build command | `npm run build:pages` |
+| Build output directory | `dist` |
+| Root directory | Leave blank |
+
+4. Under **Variables and Secrets**, add production variables `CF_ACCOUNT_ID` (account ID, Text), `CF_R2_API_TOKEN` (the token, Secret), and `PAGES_WRANGLER_MAJOR_VERSION` (Text, `4`). Node.js 22 is selected by `.node-version`.
+5. Save and deploy. If the initial creation screen cannot add Secrets, create the project, add them in Settings, then retry the deployment.
+6. Enable automatic production deployments for `main` under **Settings → Build → Branch control**. Disable preview branch builds that could run unreviewed changes with upload credentials.
+
+The build validates the dataset, creates or reuses the Standard bucket `word-atlas-media`, and uploads immutable content-addressed media packs that are missing from R2. Pages binds the bucket as `ATLAS_MEDIA` through `wrangler.json` and serves the original media URLs with byte-range support. Subsequent pushes or merges to `main` trigger automatic deployment. Older packs remain available for historical deployments and rollbacks.
+
+### Verification and troubleshooting
+
+- Open the Pages URL shown in the Dashboard and verify the word `abandon`, its illustration, UK and US audio, and learning exercises.
+- Check `/atlas/index.json`, `/atlas/img/abandon.webp`, and `/atlas/audio/uk/abandon.mp3` directly.
+- For R2 API errors, verify the R2 subscription, account ID, token and permissions. If the first Pages deployment validates the binding before the bucket is created, create a Standard bucket named `word-atlas-media` in the Dashboard and retry once.
+- For a different Pages project or bucket name, update `wrangler.json` accordingly. Keep original media packs for historical deployments, monitor R2 usage, and export learning progress before changing domain names.
+
+References: [Pages Git integration](https://developers.cloudflare.com/pages/get-started/git-integration/), [R2 pricing](https://developers.cloudflare.com/r2/pricing/), [Cloudflare API token creation](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/).
 
 ## Preview
 
@@ -95,7 +127,7 @@ Listen to a sample: **abandon** — [UK](https://0xlei.tech/words/atlas/audio/uk
 Requires **Node.js 20+** and npm. This repository includes the full image and audio collection, so the initial download can take time.
 
 ```bash
-git clone --depth 1 https://github.com/designfuchen/word-atlas.git
+git clone --depth 1 https://github.com/fwhds/word-atlas.git
 cd word-atlas
 npm ci
 npm run dev

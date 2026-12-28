@@ -1,0 +1,11 @@
+{
+  "name": "word-atlas",
+  "pages_build_output_dir": "./dist",
+  "compatibility_date": "2026-12-28",
+  "r2_buckets": [
+    {
+      "binding": "ATLAS_MEDIA",
+      "bucket_name": "word-atlas-media"
+    }
+  ]
+}

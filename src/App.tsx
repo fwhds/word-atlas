@@ -147,7 +147,7 @@ function Shell({ privateAvailable }: { privateAvailable: boolean }) {
             <button className="icon-btn" onClick={() => store.settings({ theme: dark ? "light" : "dark" })} aria-label={dark ? "切换到浅色" : "切换到深色"}>
               {dark ? <Sun size={19} /> : <Moon size={19} />}
             </button>
-            <a className="icon-btn hide-sm" href="#/about" aria-label="关于与开源" title="关于与开源">
+            <a className="icon-btn hide-sm" href={REPO_URL} target="_blank" rel="noopener noreferrer" aria-label="GitHub repository" title="GitHub repository">
               <Github size={19} />
             </a>
           </div>
@@ -176,8 +176,8 @@ function Shell({ privateAvailable }: { privateAvailable: boolean }) {
           <Logo compact />
           <p>
             一词一画，点亮雅思 · 免费开源 ·{" "}
-            <a href={REPO_URL} target="_blank" rel="noreferrer">
-              GitHub
+            <a href={REPO_URL} target="_blank" rel="noopener noreferrer" aria-label="GitHub repository" title="GitHub repository">
+              <Github size={14} style={{ display: "inline-block", verticalAlign: "middle" }} />
             </a>{" "}
             · <a href="#/about">关于</a>
           </p>

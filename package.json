@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc -b && vite build",
+    "build:pages": "npm run check:atlas && npm run build && node scripts/pages-r2.mjs",
+    "test:pages": "node --test scripts/pages-r2.test.mjs",
     "preview": "vite preview --host 127.0.0.1",
     "test": "node --import tsx --test src/**/*.test.ts",
     "test:py": "python3 -m unittest discover -s scripts -p 'test_*.py' -v",

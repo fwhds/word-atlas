@@ -9,3 +9,8 @@ output/
 .DS_Store
 .playwright-cli/
 *.tsbuildinfo
+.pages-generated/
+.wrangler/
+.dev.vars*
+__pycache__/
+*.pyc
